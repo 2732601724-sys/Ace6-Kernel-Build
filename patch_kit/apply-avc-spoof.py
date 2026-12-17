@@ -1,0 +1,104 @@
+#!/usr/bin/env python3
+"""Port the main-branch `avc_spoof` feature into the SukiSU `builtin` (kernel-only) tree.
+
+The builtin branch is a unity build: kernel/ksu_main.c #include's every other .c
+file, so adding a feature means dropping the sources in and wiring four places.
+
+Idempotent: running twice is a no-op.
+"""
+import pathlib
+import shutil
+import sys
+
+KIT = pathlib.Path(__file__).resolve().parent
+
+
+def read(p: pathlib.Path) -> str:
+    return p.read_text(encoding="utf-8", errors="surrogateescape")
+
+
+def write(p: pathlib.Path, s: str) -> None:
+    p.write_text(s, encoding="utf-8", errors="surrogateescape")
+
+
+def must(cond, msg):
+    if not cond:
+        print(f"[avc-spoof] FAIL: {msg}")
+        sys.exit(1)
+
+
+def insert_after(text, anchor, payload, what):
+    if payload.strip() in text:
+        print(f"[avc-spoof] already present: {what}")
+        return text
+    idx = text.find(anchor)
+    must(idx >= 0, f"anchor not found for {what}")
+    idx += len(anchor)
+    print(f"[avc-spoof] patched: {what}")
+    return text[:idx] + payload + text[idx:]
+
+
+def main() -> None:
+    root = pathlib.Path(sys.argv[1]).resolve()
+    kdir = root if (root / "ksu_main.c").is_file() else root / "kernel"
+    must(kdir.is_dir(), f"{kdir} is not a directory")
+    must((kdir / "ksu_main.c").is_file(), "ksu_main.c not found (extra module layout?)")
+
+    # 1) drop the sources
+    (kdir / "feature").mkdir(exist_ok=True)
+    for name in ("avc_spoof.c", "avc_spoof.h"):
+        shutil.copyfile(KIT / "feature" / name, kdir / "feature" / name)
+    print("[avc-spoof] copied feature/avc_spoof.c, feature/avc_spoof.h")
+
+    # 2) uapi enum
+    f = kdir / "include/uapi/feature.h"
+    t = read(f)
+    if "KSU_FEATURE_AVC_SPOOF" not in t:
+        anchor = "    KSU_FEATURE_MOUNT_HIDE = 16,\n"
+        t = insert_after(t, anchor, "    KSU_FEATURE_AVC_SPOOF = 10003,\n", "uapi feature id")
+        write(f, t)
+    else:
+        print("[avc-spoof] already present: uapi feature id")
+
+    # 3) name table
+    f = kdir / "policy/feature.c"
+    t = read(f)
+    if 'avc_spoof"' not in t:
+        anchor = '    [KSU_FEATURE_MOUNT_HIDE] = "mount_hide",\n'
+        t = insert_after(t, anchor, '    [KSU_FEATURE_AVC_SPOOF] = "avc_spoof",\n', "feature name table")
+        write(f, t)
+    else:
+        print("[avc-spoof] already present: feature name table")
+
+    # 4) unity build wiring + init call
+    f = kdir / "ksu_main.c"
+    t = read(f)
+    if '#include "feature/avc_spoof.h"' not in t:
+        anchor = '#include "feature/mount_hide.h"\n'
+        if anchor not in t:
+            anchor = '#include "policy/feature.h"\n'
+        t = insert_after(t, anchor, '#include "feature/avc_spoof.h"\n', "header include")
+    if '#include "feature/avc_spoof.c"' not in t:
+        anchor = '#include "feature/mount_hide.c"\n'
+        t = insert_after(t, anchor, '#include "feature/avc_spoof.c"\n', "unity build include")
+    if "ksu_avc_spoof_init();" not in t:
+        anchor = "    ksu_feature_init();\n"
+        t = insert_after(t, anchor, "    ksu_avc_spoof_init();\n", "init call")
+    write(f, t)
+
+    # 5) boot-completed hook
+    f = kdir / "runtime/ksud.c"
+    t = read(f)
+    if "ksu_avc_spoof_late_init();" not in t:
+        anchor = "    ksu_selinux_hide_drop_backup_if_unused();\n#endif\n"
+        must(anchor in t, "on_boot_completed anchor not found")
+        t = insert_after(t, anchor, "    ksu_avc_spoof_late_init();\n", "boot-completed hook")
+        write(f, t)
+    else:
+        print("[avc-spoof] already present: boot-completed hook")
+
+    print("[avc-spoof] done")
+
+
+if __name__ == "__main__":
+    main()
