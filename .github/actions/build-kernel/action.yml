@@ -996,6 +996,14 @@ runs:
         else
           curl --fail --location --proto '=https' -LSs "https://raw.githubusercontent.com/SukiSU-Ultra/SukiSU-Ultra/main/kernel/setup.sh" | bash -s "$KSU_INPUT"
         fi
+        # 切到 builtin 分支：它自带 SUSFS 内核侧集成（kernel/Kconfig 有 config KSU_SUSFS、
+        # kernel/ksu_main.c 调 susfs_init()），main 分支没有；在 main 上套
+        # 10_enable_susfs_for_ksu.patch 会把整棵树改烂（实测删掉 1600+ 行）。
+        if [ -d KernelSU/.git ]; then
+          git -C KernelSU fetch --no-tags origin builtin
+          git -C KernelSU checkout -q --detach FETCH_HEAD
+          echo "KSU source switched to builtin: $(git -C KernelSU rev-parse --short HEAD)"
+        fi
         git submodule update --init --recursive || echo "submodule init skipped"
         cd KernelSU/kernel
         BASE_VERSION=30000
@@ -1039,7 +1047,7 @@ runs:
           [ -d "$d" ] || continue
           echo "Patching $d"
           python3 "$GITHUB_WORKSPACE/patch_kit/apply-sys-module-hide.py" "$d"
-          grep -q ksu_hide_module_sysfs "$d/core/init.c"
+          grep -rq ksu_hide_module_sysfs "$d" --include=*.c --include=*.h
         done
         echo "✅ /sys/module/kernelsu 指纹已抹掉"
         echo "::endgroup::"
@@ -1161,8 +1169,12 @@ runs:
               echo "Patching KSU_TOOLKIT Support for SusFS kernel!"
               patch -p1 --forward < "$KERNEL_PATCHES_FOLDER/next/susfs_fix_patches/$susfs_version/ksu_toolkit.patch"
             else
-              cd "$KSU_FOLDER"
-              patch -p1 --forward < "$SUSFS_FOLDER/kernel_patches/KernelSU/10_enable_susfs_for_ksu.patch" || true
+              if grep -q '^config KSU_SUSFS' "$KSU_FOLDER/kernel/Kconfig" 2>/dev/null; then
+                echo "KSU tree ships built-in SUSFS integration (config KSU_SUSFS found) — skipping 10_enable_susfs_for_ksu.patch"
+              else
+                cd "$KSU_FOLDER"
+                patch -p1 --forward < "$SUSFS_FOLDER/kernel_patches/KernelSU/10_enable_susfs_for_ksu.patch" || true
+              fi
             fi
             ;;
           *)
