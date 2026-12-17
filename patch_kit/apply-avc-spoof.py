@@ -7,6 +7,7 @@ file, so adding a feature means dropping the sources in and wiring four places.
 Idempotent: running twice is a no-op.
 """
 import pathlib
+import re
 import shutil
 import sys
 
@@ -96,6 +97,19 @@ def main() -> None:
         write(f, t)
     else:
         print("[avc-spoof] already present: boot-completed hook")
+
+
+    # 6) unity build: feature.c 的 forced_mask/forced_pending 与 extension.c 同名同型，
+    #    平时被静默合并成同一块内存（潜在 bug），特性表扩容后类型不同直接编译失败。
+    f = kdir / "policy/feature.c"
+    t = read(f)
+    if "feature_forced_mask" not in t:
+        for old, new in (("forced_pending", "feature_forced_pending"), ("forced_mask", "feature_forced_mask")):
+            t = re.sub(r"\b%s\b" % old, new, t)
+        write(f, t)
+        print("[avc-spoof] renamed forced_mask/forced_pending -> feature_* (avoid extension.c clash)")
+    else:
+        print("[avc-spoof] already present: bitmap rename")
 
     print("[avc-spoof] done")
 
