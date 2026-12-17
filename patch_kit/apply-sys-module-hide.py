@@ -98,11 +98,20 @@ def is_ksu_apk_sign(p):
     return "ksu_debug_manager_appid" in read(p)
 
 
+INIT_ANCHORS = ("module_exit(kernelsu_exit);", "device_initcall(kernelsu_init);",
+                "late_initcall(kernelsu_init);")
+
+
 def is_ksu_init(p):
-    if p.name != "init.c":
+    if p.suffix != ".c":
         return False
     t = read(p)
-    return "kernelsu_exit" in t and "kernelsu_init" in t
+    if "kernelsu_init" not in t:
+        return False
+    if not any(a in t for a in INIT_ANCHORS):
+        return False
+    # 只认定义 kernelsu_init 的那个文件，避免误伤调用点
+    return "kernelsu_init(void)" in t or "kernelsu_init(void)\n" in t
 
 
 def pick(cands, label):
@@ -135,7 +144,8 @@ def patch_apk_sign(p):
 
 
 def ensure_includes(t):
-    need = ["linux/kobject.h", "linux/string.h", "linux/list.h"]
+    need = ["linux/kernel.h", "linux/module.h", "linux/kobject.h",
+            "linux/string.h", "linux/list.h", "linux/sysfs.h"]
     add = [h for h in need if f"#include <{h}>" not in t]
     if not add:
         return t
@@ -154,11 +164,11 @@ def patch_init(p):
     if "ksu_hide_module_sysfs" in t:
         print(f"[=] {p}: 已经有 ksu_hide_module_sysfs，跳过")
         return False
-    anchor = "module_exit(kernelsu_exit);"
-    idx = t.rfind(anchor)
-    if idx < 0:
-        print(f"[-] {p}: 没找到 {anchor} —— 跳过")
+    anchor = next((a for a in INIT_ANCHORS if a in t), None)
+    if anchor is None:
+        print(f"[-] {p}: 没找到 init 锚点 —— 跳过")
         return False
+    idx = t.rfind(anchor)
     t = ensure_includes(t)
     idx = t.rfind(anchor)
     t = t[:idx] + HIDE_BLOCK.lstrip("\n") + t[idx:]
@@ -180,12 +190,12 @@ def main():
             ini.append(p)
 
     a = pick(apk, "apk_sign.c")
-    i = pick(ini, "core/init.c")
+    i = pick(ini, "KSU init 文件")
 
     if not a or not i:
         print("[x] 没定位到 KSU 源码，可能树里还没合入 KernelSU。")
         print("    apk_sign.c:", a)
-        print("    core/init.c:", i)
+        print("    init 文件:", i)
         return 1
 
     print(f"[*] KSU 目录：{a.parent.parent}")
