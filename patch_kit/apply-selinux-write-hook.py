@@ -62,6 +62,7 @@ typedef ssize_t (*write_op_fn)(struct file *, char *, size_t);
 static write_op_fn *selinux_write_op;
 static write_op_fn *context_write, *access_write;
 static write_op_fn orig_context_write, orig_access_write;
+static bool ksu_selinux_hide_keep_backup __read_mostly = false;
 """
     if "static write_op_fn *selinux_write_op;" not in t:
         t = t[:end] + decl + t[end:]
@@ -74,6 +75,8 @@ static write_op_fn orig_context_write, orig_access_write;
             t = t.replace(
                 sig,
                 sig + f"    if (!ksu_selinux_hide_enabled || !backup_sepolicy || !{orig})\n"
+                      f"        return {orig}(file, buf, size);\n"
+                      f"    if (likely(current_uid().val < 10000))\n"
                       f"        return {orig}(file, buf, size);\n",
                 1)
             print(f"[write-hook] patched: {fn} guard")
@@ -104,6 +107,17 @@ static write_op_fn orig_context_write, orig_access_write;
     orig_context_write = *context_write;
     orig_access_write = *access_write;
 
+    ksu_selinux_hide_keep_backup = true;
+    {
+        /* 防御：内核里有多个同名 write_op 静态表，先确认找到的是 selinuxfs 那张 */
+        unsigned long ctx_fn = find_kernel_symbol_exact("sel_write_context");
+        unsigned long acc_fn = find_kernel_symbol_exact("sel_write_access");
+        if ((ctx_fn && (unsigned long)*context_write != ctx_fn) ||
+            (acc_fn && (unsigned long)*access_write != acc_fn)) {
+            pr_err("selinux_hide: write_op table mismatch, refuse to patch\\n");
+            return -ENOENT;
+        }
+    }
     {
         write_op_fn fn = my_write_context;
         int rc = ksu_patch_text(context_write, &fn, sizeof(fn), KSU_PATCH_TEXT_FLUSH_DCACHE);
@@ -112,7 +126,12 @@ static write_op_fn orig_context_write, orig_access_write;
         rc = ksu_patch_text(access_write, &fn, sizeof(fn), KSU_PATCH_TEXT_FLUSH_DCACHE);
         pr_info("selinux_hide: patch access_write: %d\\n", rc);
     }
+    if ((void *)*context_write != (void *)my_write_context || (void *)*access_write != (void *)my_write_access) {
+        pr_err("selinux_hide: write_op patch VERIFY FAILED\\n");
+        return -EFAULT;
+    }
 
+    pr_info("selinux_hide: write_op patch verified\\n");
     pr_info("selinux_hide: context/access write hooks installed\\n");
 
     return 0;
@@ -123,6 +142,16 @@ static write_op_fn orig_context_write, orig_access_write;
         print("[write-hook] patched: enable() installs write_op hooks")
 
     write(f, t)
+
+    # 5b) 钩子活着时不许释放 backup_sepolicy（防止写路径上的 use-after-free）
+    t = read(f)
+    old_drop = "    if (!ksu_selinux_hide_running && backup_sepolicy) {"
+    if old_drop in t and "ksu_selinux_hide_keep_backup && backup_sepolicy" not in t:
+        t = t.replace(old_drop,
+                      "    if (!ksu_selinux_hide_running && !ksu_selinux_hide_keep_backup && backup_sepolicy) {",
+                      1)
+        write(f, t)
+        print("[write-hook] patched: keep backup sepolicy while hooks live")
 
     # 6) unity build: patch_memory.c 也要并进来
     km = kdir / "ksu_main.c"
