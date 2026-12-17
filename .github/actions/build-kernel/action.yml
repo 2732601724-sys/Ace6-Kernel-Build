@@ -1313,6 +1313,22 @@ runs:
         echo "✅ BBG LSM added"
         echo "::endgroup::"
 
+    - name: Add NoMount
+      shell: bash
+      run: |
+        set -euo pipefail
+        echo "::group::Add NoMount"
+        cd "$COMMON_KERNEL_FOLDER"
+        curl -fsSL --retry 5 --retry-all-errors https://raw.githubusercontent.com/maxsteeel/nomount/refs/heads/dev/kernel/setup.sh | bash -s dev
+        if [ ! -L "fs/nomount" ]; then
+          echo "::error::NoMount integration failed (fs/nomount symlink missing)"
+          exit 1
+        fi
+        printf '%s\n' "CONFIG_NOMOUNT=y" "CONFIG_OVERLAY_FS=y" >> arch/arm64/configs/gki_defconfig
+        echo "NoMount commit: $(git -C NoMount rev-parse --short HEAD)"
+        echo "✅ NoMount enabled"
+        echo "::endgroup::"
+
     - name: Apply KSU Hooks
       shell: bash
       if: ${{ env.NEED_HOOKS == 'true' }}
