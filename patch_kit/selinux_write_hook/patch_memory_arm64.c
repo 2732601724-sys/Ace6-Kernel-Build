@@ -13,6 +13,7 @@
 #include "linux/stop_machine.h"
 #include "asm/cacheflush.h"
 #include "asm-generic/fixmap.h"
+#include "linux/version.h"
 
 // https://github.com/fuqiuluo/ovo/blob/f7da411458e87d32438dc14fce5a3313ed0c967e/ovo/mmuhack.c#L21
 
@@ -82,14 +83,22 @@ fail:
 // However, it's backport to android13-5.10 but not to android12-5.10.
 // https://cs.android.com/android/_/android/kernel/common/+/6d9f07d8f1ffc310a6877153fe882f35ae380799
 // So we need to grep kernel source code to detect which one to use.
+#ifndef KSU_NEW_DCACHE_FLUSH
+#if defined(LINUX_VERSION_CODE) && LINUX_VERSION_CODE >= KERNEL_VERSION(6, 6, 0)
+#define KSU_NEW_DCACHE_FLUSH 1
+#else
+#define KSU_NEW_DCACHE_FLUSH 0
+#endif
+#endif
+
 #if KSU_NEW_DCACHE_FLUSH
 #define ksu_flush_dcache(start, sz)                                                                                    \
     ({                                                                                                                 \
-        unsigned long __start = (start);                                                                               \
+        unsigned long __start = (unsigned long)(start);                                                                \
         unsigned long __end = __start + (sz);                                                                          \
         dcache_clean_inval_poc(__start, __end);                                                                        \
     })
-#define ksu_flush_icache(start, end) caches_clean_inval_pou(start, end)
+#define ksu_flush_icache(start, end) caches_clean_inval_pou((unsigned long)(start), (unsigned long)(end))
 #else
 #define ksu_flush_dcache(start, sz) __flush_dcache_area((void *)start, sz)
 #define ksu_flush_icache(start, end) __flush_icache_range(start, end)
