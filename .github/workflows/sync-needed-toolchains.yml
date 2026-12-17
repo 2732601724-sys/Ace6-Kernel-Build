@@ -1,0 +1,32 @@
+name: Sync Needed Toolchains
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  sync:
+    runs-on: ubuntu-24.04
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - name: Ensure toolchain-cache release
+        run: |
+          set -euo pipefail
+          if ! gh release view toolchain-cache --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            gh release create toolchain-cache --repo "${{ github.repository }}" --title "Toolchains Mirror Cache" --notes "Deduplicated Toolchains for Kernel Build"
+          fi
+      - name: Copy needed assets
+        run: |
+          set -euo pipefail
+          for f in \
+            AnyKernel3-0b46673ae91aee8d60bd6ee257b4d56d3f6a0114.tar.gz \
+            build-tools-434f141b6d22a773a163fa9c707b19b4d254d989.tar.gz \
+            clang-b099698c583b8361ca771f3cc8d6af6f729f39b3.tar.gz; do
+            echo "== $f"
+            gh release download toolchain-cache --repo WildKernels/OnePlus_KernelSU_SUSFS --pattern "$f" --clobber
+            gh release upload toolchain-cache "$f" --repo "${{ github.repository }}" --clobber
+            rm -f "$f"
+          done
