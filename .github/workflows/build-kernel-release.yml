@@ -25,6 +25,7 @@ on:
           - A14
           - android16-6.12
           - android15-6.6
+          - OP-ACE-6-6.6.89
           - android14-6.1
           - android13-5.15
           - android12-5.10
@@ -168,6 +169,9 @@ jobs:
               
               echo "ℹ️  Android-Kernel filter applied: $av-$kv"
               echo "   Restricted to: A15 and A16 only"
+              ;;
+            OP-ACE-6-6.6.89)
+              jq_filter="map(select(.model == \"OP-ACE-6-6.6.89\"))"
               ;;
             *)
               echo "::warning::Unknown input '$input'. Using empty filter."
