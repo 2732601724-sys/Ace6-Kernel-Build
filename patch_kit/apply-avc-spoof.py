@@ -47,7 +47,7 @@ def main() -> None:
 
     # 1) drop the sources
     (kdir / "feature").mkdir(exist_ok=True)
-    for name in ("avc_spoof.c", "avc_spoof.h"):
+    for name in ("avc_spoof.c", "avc_spoof.h", "selinux_mask.c", "selinux_mask.h"):
         shutil.copyfile(KIT / "feature" / name, kdir / "feature" / name)
     print("[avc-spoof] copied feature/avc_spoof.c, feature/avc_spoof.h")
 
@@ -110,6 +110,21 @@ def main() -> None:
         print("[avc-spoof] renamed forced_mask/forced_pending -> feature_* (avoid extension.c clash)")
     else:
         print("[avc-spoof] already present: bitmap rename")
+
+
+    # 7) selinux_mask: 让普通应用解析 su/ksu 上下文时拿到和原生一致的 -EINVAL
+    f = kdir / "ksu_main.c"
+    t = read(f)
+    if '#include "feature/selinux_mask.h"' not in t:
+        anchor = '#include "feature/avc_spoof.h"\n'
+        t = insert_after(t, anchor, '#include "feature/selinux_mask.h"\n', "mask header include")
+    if '#include "feature/selinux_mask.c"' not in t:
+        anchor = '#include "feature/avc_spoof.c"\n'
+        t = insert_after(t, anchor, '#include "feature/selinux_mask.c"\n', "mask unity include")
+    if "ksu_selinux_mask_init();" not in t:
+        anchor = "    ksu_avc_spoof_init();\n"
+        t = insert_after(t, anchor, "    ksu_selinux_mask_init();\n", "mask init call")
+    write(f, t)
 
     print("[avc-spoof] done")
 
