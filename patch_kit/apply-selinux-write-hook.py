@@ -1,0 +1,141 @@
+#!/usr/bin/env python3
+"""把 selinux_hide 里已经写好、却从未接线的 my_write_context / my_write_access
+真正挂到 selinuxfs 的 write_op[] 表上。
+
+builtin 分支的 feature/selinux_hide.c 里这两个包装函数是存在的，但没有任何代码
+去 patch write_op[]（main 分支才有这段）。结果就是：普通应用写
+/sys/fs/selinux/context 和 /sys/fs/selinux/access 时，仍然读的是 KSU 注入过
+su/ksu 域的实时策略，检测器一问就知道策略被改过。
+
+顺带把 hook/patch_memory 带进来（ksu_patch_text）。
+"""
+import pathlib
+import shutil
+import sys
+
+KIT = pathlib.Path(__file__).resolve().parent
+PAY = KIT / "selinux_write_hook"
+
+
+def read(p):
+    return p.read_text(encoding="utf-8", errors="surrogateescape")
+
+
+def write(p, s):
+    p.write_text(s, encoding="utf-8", errors="surrogateescape")
+
+
+def must(c, m):
+    if not c:
+        print("[write-hook] FAIL:", m)
+        sys.exit(1)
+
+
+def main():
+    root = pathlib.Path(sys.argv[1]).resolve()
+    kdir = root if (root / "ksu_main.c").is_file() else root / "kernel"
+    must(kdir.is_dir(), f"{kdir} not a dir")
+    f = kdir / "feature/selinux_hide.c"
+    must(f.is_file(), "feature/selinux_hide.c missing")
+
+    # 1) patch_memory
+    (kdir / "hook/arm64").mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(PAY / "patch_memory.h", kdir / "hook/patch_memory.h")
+    shutil.copyfile(PAY / "patch_memory_arm64.c", kdir / "hook/arm64/patch_memory.c")
+    print("[write-hook] copied hook/patch_memory.{h,c}")
+
+    t = read(f)
+
+    # 2) includes
+    if '#include "hook/patch_memory.h"' not in t:
+        t = t.replace('#include "selinux_hide.h"',
+                      '#include "selinux_hide.h"\n#include "hook/patch_memory.h"\n#include "infra/symbol_resolver.h"', 1)
+        print("[write-hook] patched: includes")
+
+    # 3) declarations
+    anchor = "static void (*context_struct_compute_av_fn)(struct policydb *policydb, struct context *scontext,\n"
+    idx = t.find(anchor)
+    must(idx >= 0, "anchor for context_struct_compute_av_fn not found")
+    end = t.index("= NULL;\n", idx) + len("= NULL;\n")
+    decl = """
+typedef ssize_t (*write_op_fn)(struct file *, char *, size_t);
+static write_op_fn *selinux_write_op;
+static write_op_fn *context_write, *access_write;
+static write_op_fn orig_context_write, orig_access_write;
+"""
+    if "static write_op_fn *selinux_write_op;" not in t:
+        t = t[:end] + decl + t[end:]
+        print("[write-hook] patched: write_op declarations")
+
+    # 4) 保险：feature 关掉或备份策略被释放时，直接走原生实现
+    for fn, orig in (("my_write_context", "orig_context_write"), ("my_write_access", "orig_access_write")):
+        sig = f"ssize_t {fn}(struct file *file, char *buf, size_t size)\n{{\n"
+        if sig in t and f"if (!{orig})" not in t:
+            t = t.replace(
+                sig,
+                sig + f"    if (!ksu_selinux_hide_enabled || !backup_sepolicy || !{orig})\n"
+                      f"        return {orig}(file, buf, size);\n",
+                1)
+            print(f"[write-hook] patched: {fn} guard")
+
+    # 5) enable() 里真正安装钩子
+    old = """    if (!backup_sepolicy) {
+        pr_err("no backup sepolicy available, please save feature and reboot to retry!\\n");
+        return -EAGAIN;
+    }
+
+    return 0;
+}"""
+    new = """    if (!backup_sepolicy) {
+        pr_err("no backup sepolicy available, please save feature and reboot to retry!\\n");
+        return -EAGAIN;
+    }
+
+    selinux_write_op = (void *)find_kernel_symbol_exact("write_op");
+    if (!selinux_write_op)
+        selinux_write_op = (void *)find_kernel_symbol_exact("sel_write_op");
+    if (!selinux_write_op) {
+        pr_err("selinux_hide: write_op not found, context/access mask unavailable\\n");
+        return -ENOSYS;
+    }
+
+    context_write = &selinux_write_op[SEL_CONTEXT];
+    access_write = &selinux_write_op[SEL_ACCESS];
+    orig_context_write = *context_write;
+    orig_access_write = *access_write;
+
+    {
+        write_op_fn fn = my_write_context;
+        int rc = ksu_patch_text(context_write, &fn, sizeof(fn), KSU_PATCH_TEXT_FLUSH_DCACHE);
+        pr_info("selinux_hide: patch context_write: %d\\n", rc);
+        fn = my_write_access;
+        rc = ksu_patch_text(access_write, &fn, sizeof(fn), KSU_PATCH_TEXT_FLUSH_DCACHE);
+        pr_info("selinux_hide: patch access_write: %d\\n", rc);
+    }
+
+    pr_info("selinux_hide: context/access write hooks installed\\n");
+
+    return 0;
+}"""
+    if "context/access write hooks installed" not in t:
+        must(old in t, "enable() body shape changed")
+        t = t.replace(old, new, 1)
+        print("[write-hook] patched: enable() installs write_op hooks")
+
+    write(f, t)
+
+    # 6) unity build: patch_memory.c 也要并进来
+    km = kdir / "ksu_main.c"
+    s = read(km)
+    if '#include "hook/patch_memory.c"' not in s:
+        anchor2 = '#include "hook/lsm_hook.c"\n'
+        must(anchor2 in s, "hook/lsm_hook.c include anchor missing")
+        s = s.replace(anchor2, '#include "hook/arm64/patch_memory.c"\n' + anchor2, 1)
+        write(km, s)
+        print("[write-hook] patched: unity build include for patch_memory.c")
+
+    print("[write-hook] done")
+
+
+if __name__ == "__main__":
+    main()
