@@ -930,7 +930,7 @@ runs:
         else
           curl --fail --location --proto '=https' -LSs "https://raw.githubusercontent.com/KernelSU-Next/KernelSU-Next/next/kernel/setup.sh" | bash -s "$KSU_INPUT"
         fi
-        git submodule update --init --recursive
+        git submodule update --init --recursive || echo "submodule init skipped (external repos are not needed for kernel build)"
         cd KernelSU-Next/kernel
         
         COMMITS_COUNT=$(/usr/bin/git rev-list --count HEAD)
@@ -986,13 +986,17 @@ runs:
         echo "::group::Add KernelSU"
         cd "$KERNEL_PLATFORM_FOLDER"
         echo "Adding KernelSU..."
+        git config --global user.email "ci@local"
+        git config --global user.name "CI"
+        git config --global url."https://github.com/SukiSU-Ultra/SukiSU-Ultra.git".insteadOf "https://git.zako.shirkneko.top:20004/shirkneko/SukiSU"
+        echo "Git URL rewrite: zako -> github.com/SukiSU-Ultra/SukiSU-Ultra"
         KSU_INPUT="${{ inputs.ksu_branch_or_hash }}"
         if [ -z "$KSU_INPUT" ]; then
           curl --fail --location --proto '=https' -LSs "https://raw.githubusercontent.com/SukiSU-Ultra/SukiSU-Ultra/main/kernel/setup.sh" | bash -
         else
           curl --fail --location --proto '=https' -LSs "https://raw.githubusercontent.com/SukiSU-Ultra/SukiSU-Ultra/main/kernel/setup.sh" | bash -s "$KSU_INPUT"
         fi
-        git submodule update --init --recursive
+        git submodule update --init --recursive || echo "submodule init skipped"
         cd KernelSU/kernel
         BASE_VERSION=30000
         KSU_VERSION=$(expr $(/usr/bin/git rev-list --count HEAD) "+" $BASE_VERSION)
