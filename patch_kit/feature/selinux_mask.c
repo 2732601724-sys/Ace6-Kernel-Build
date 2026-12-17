@@ -34,7 +34,7 @@ static bool ctx_is_ksu_domain(const char *s, u32 len)
 		return true;
 	if (len >= 7 && !strncmp(s, "u:r:ksu", 7))
 		return true;
-	if (len >= 7 && !strncmp(s, "u:object_r:su", 13))
+	if (len >= 13 && !strncmp(s, "u:object_r:su", 13))
 		return true;
 
 	return false;
