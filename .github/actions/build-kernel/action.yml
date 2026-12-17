@@ -1474,8 +1474,13 @@ runs:
         echo "::group::Add USB based ADB gating support"
         cd "$COMMON_KERNEL_FOLDER"
 
+        KSU_GATE_ROOT=""
+        for d in "$KSUN_FOLDER" "$KSU_FOLDER"; do
+          if [ -f "$d/kernel/runtime/ksud_integration.c" ]; then KSU_GATE_ROOT="$d"; break; fi
+        done
+        echo "USBADB gate: KSU root = ${KSU_GATE_ROOT:-<none>}"
         chmod +x "$KERNEL_PATCHES_FOLDER/common/usbadb-gate/patches/apply.sh"
-        "$KERNEL_PATCHES_FOLDER/common/usbadb-gate/patches/apply.sh" "$COMMON_KERNEL_FOLDER" "$KSUN_FOLDER"
+        "$KERNEL_PATCHES_FOLDER/common/usbadb-gate/patches/apply.sh" "$COMMON_KERNEL_FOLDER" "$KSU_GATE_ROOT" || echo "::warning::KernelSU side of USBADB gating skipped"
 
         cat >> "$COMMON_KERNEL_FOLDER/arch/arm64/configs/gki_defconfig" <<EOF
         CONFIG_USBADB_GATE=y
