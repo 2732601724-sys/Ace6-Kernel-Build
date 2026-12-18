@@ -50,7 +50,7 @@ runs:
         
         MAX_WORKERS = (os.cpu_count() or 2) * 4
         NPROC = int(subprocess.check_output("nproc", shell=True).strip())
-        TARGET_REPO = "${{ github.repository }}"
+        TARGET_REPO = "2732601724-sys/OnePlus_KernelSU_SUSFS"  # 工具链缓存仍在原仓库 releases
         TOOLCHAIN_MAP = {
             "clang/host/linux-x86": "clang",
             "prebuilts/rust": "rust",
