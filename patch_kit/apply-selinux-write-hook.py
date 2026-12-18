@@ -109,14 +109,32 @@ static bool ksu_selinux_hide_keep_backup __read_mostly = false;
 
     ksu_selinux_hide_keep_backup = true;
     {
-        /* 防御：内核里有多个同名 write_op 静态表，先确认找到的是 selinuxfs 那张 */
-        unsigned long ctx_fn = find_kernel_symbol_exact("sel_write_context");
-        unsigned long acc_fn = find_kernel_symbol_exact("sel_write_access");
-        if ((ctx_fn && (unsigned long)*context_write != ctx_fn) ||
-            (acc_fn && (unsigned long)*access_write != acc_fn)) {
-            pr_err("selinux_hide: write_op table mismatch, refuse to patch\\n");
+        /*
+         * 内核里有多个同名 write_op 静态表，做个结构校验再下手：
+         * selinuxfs 那张在 CONTEXT / ACCESS / CREATE 三个相邻槽位上
+         * 都有非空、互不相同、且落在内核地址范围内的函数指针。
+         * 注意不能拿 sel_write_context 的符号地址去比 —— CFI 内核里表里存的是
+         * .cfi_jt 桩的地址，和函数本体地址天然不等。
+         */
+        unsigned long e[3];
+        int i, j, bad = 0;
+
+        e[0] = (unsigned long)selinux_write_op[SEL_CONTEXT];
+        e[1] = (unsigned long)selinux_write_op[SEL_ACCESS];
+        e[2] = (unsigned long)selinux_write_op[SEL_CREATE];
+
+        for (i = 0; i < 3; i++) {
+            if (e[i] < 0xffffff0000000000UL)
+                bad = 1;
+            for (j = i + 1; j < 3; j++)
+                if (e[i] == e[j])
+                    bad = 1;
+        }
+        if (bad) {
+            pr_err("selinux_hide: write_op table sanity check failed, refuse to patch\\n");
             return -ENOENT;
         }
+        pr_info("selinux_hide: write_op table ok\\n");
     }
     {
         write_op_fn fn = my_write_context;
